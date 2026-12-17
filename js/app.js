@@ -10,6 +10,7 @@
   var importMode = "replace";
   var dirtyResolver = null;
   var draftTimer = null;
+  var nameTimer = null;
   var envEditorOpen = false;
   var envPersistTimer = null;
 
@@ -61,7 +62,7 @@
     respTests: document.getElementById("resp-tests"),
     respSearch: document.getElementById("resp-search"),
     respSearchMeta: document.getElementById("resp-search-meta"),
-    reqTitle: document.getElementById("req-title"),
+    reqName: document.getElementById("req-name"),
     dirtyBadge: document.getElementById("dirty-badge"),
     persistStatus: document.getElementById("persist-status"),
     dlgSave: document.getElementById("dlg-save"),
@@ -159,12 +160,49 @@
   function updateDirtyUi() {
     var dirty = snapshotOf(current) !== cleanSnapshot;
     els.dirtyBadge.classList.toggle("hidden", !dirty);
-    var title = current.name || (current.id ? "已保存请求" : "未保存请求");
-    if (dirty) title += " *";
-    els.reqTitle.textContent = title;
+    els.reqName.placeholder = current.id ? "连接名称" : "未保存的连接";
+    if (document.activeElement !== els.reqName) {
+      els.reqName.value = current.name || "";
+    }
+  }
+
+  function syncCleanName(name) {
+    var nextName = name || "";
+    if (!cleanSnapshot) {
+      updateDirtyUi();
+      return;
+    }
+    try {
+      var snap = JSON.parse(cleanSnapshot);
+      snap.name = nextName;
+      cleanSnapshot = JSON.stringify(snap);
+    } catch (err) {
+      /* 名称同步失败时保留原快照，脏状态仍按整份请求比较 */
+    }
+    updateDirtyUi();
+  }
+
+  function dialogOpen() {
+    return Array.prototype.some.call(document.querySelectorAll("dialog"), function (dlg) {
+      return dlg.open;
+    });
+  }
+
+  function cancelNameTimer() {
+    if (nameTimer) clearTimeout(nameTimer);
+    nameTimer = null;
+  }
+
+  function flushPendingName() {
+    cancelNameTimer();
+    if (!current.id || !els.reqName) return;
+    renameSavedRequest(current.id, els.reqName.value, {
+      keepInput: document.activeElement === els.reqName
+    });
   }
 
   function confirmIfDirty() {
+    flushPendingName();
     if (!isDirty()) return Promise.resolve(true);
     return new Promise(function (resolve) {
       dirtyResolver = resolve;
@@ -173,6 +211,7 @@
   }
 
   function syncFromForm() {
+    current.name = els.reqName.value;
     current.method = els.method.value;
     current.url = els.url.value;
     current.params = readKv(els.paramsRows);
@@ -214,6 +253,7 @@
 
     els.method.value = current.method || "GET";
     els.url.value = current.url || "";
+    els.reqName.value = current.name || "";
     renderKv(els.paramsRows, current.params);
     renderKv(els.headersRows, current.headers);
     els.authType.value = current.auth.type || "none";
@@ -765,42 +805,214 @@
   }
 
   function renderRequestItem(req, meta, depthClass) {
-    var btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "list-item" + (req.id && req.id === activeRequestId ? " active" : "");
-    if (depthClass) btn.classList.add(depthClass);
-    btn.innerHTML =
-      '<div><div class="title"></div><div class="meta"></div></div><div class="method"></div>';
-    btn.querySelector(".title").textContent = req.name || req.url || "未命名";
-    btn.querySelector(".meta").textContent = req.url || "";
-    btn.querySelector(".method").textContent = req.method || "GET";
-    btn.addEventListener("click", function () {
+    var row = document.createElement("div");
+    row.className = "list-item request-row" + (req.id && req.id === activeRequestId ? " active" : "");
+    if (depthClass) row.classList.add(depthClass);
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.title = "单击打开此连接";
+
+    var main = document.createElement("div");
+    main.className = "list-main";
+    var title = document.createElement("div");
+    title.className = "title";
+    title.textContent = req.name || "未命名连接";
+    var metaLine = document.createElement("div");
+    metaLine.className = "meta";
+    metaLine.textContent = req.url || "尚未填写 URL";
+    main.appendChild(title);
+    main.appendChild(metaLine);
+
+    var method = document.createElement("div");
+    method.className = "method";
+    method.textContent = req.method || "GET";
+
+    var actions = document.createElement("span");
+    actions.className = "item-actions";
+    actions.appendChild(
+      actionBtn("改名", "修改连接名称", function () {
+        beginInlineRename(row, req);
+      })
+    );
+
+    row.appendChild(main);
+    row.appendChild(method);
+    row.appendChild(actions);
+
+    row.addEventListener("click", function (e) {
+      if (row.querySelector(".rename-input")) return;
+      if (e.target.closest(".item-actions")) return;
       openRequestSafe(req, meta);
     });
-    btn.addEventListener("contextmenu", function (e) {
+    row.addEventListener("contextmenu", function (e) {
       e.preventDefault();
       showRequestMenu(req, meta);
     });
-    return btn;
+    row.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && document.activeElement === row) {
+        e.preventDefault();
+        openRequestSafe(req, meta);
+      } else if (e.key === "F2") {
+        e.preventDefault();
+        beginInlineRename(row, req);
+      }
+    });
+    return row;
+  }
+
+  function beginInlineRename(row, req) {
+    var title = row.querySelector(".title");
+    if (!title || row.querySelector(".rename-input")) return;
+    var input = document.createElement("input");
+    input.className = "input rename-input";
+    input.type = "text";
+    input.value = req.name || "";
+    input.placeholder = "连接名称";
+    input.setAttribute("aria-label", "连接名称");
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    var closed = false;
+    function finish(commit) {
+      if (closed) return;
+      closed = true;
+      if (commit) renameSavedRequest(req.id, input.value);
+      renderCollections();
+    }
+    input.addEventListener("click", function (e) {
+      e.stopPropagation();
+    });
+    input.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", function () {
+      finish(true);
+    });
+    title.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
+  function renameSavedRequest(id, name, options) {
+    options = options || {};
+    var trimmed = (name || "").trim() || "未命名连接";
+    var found = IACStorage.findRequest(state.collections, id);
+    if (!found || !found.request) return;
+    var changed = found.request.name !== trimmed;
+    found.request.name = trimmed;
+    if (current.id === id) {
+      var editing = options.keepInput && document.activeElement === els.reqName;
+      if (editing) {
+        current.name = els.reqName.value;
+        syncCleanName(current.name || "");
+      } else {
+        current.name = trimmed;
+        els.reqName.value = trimmed;
+        syncCleanName(trimmed);
+      }
+    }
+    if (state.draft && state.draft.request &&
+      (state.draft.request.id === id || state.draft.activeRequestId === id)) {
+      state.draft.request.name = trimmed;
+    }
+    if (!changed) return;
+    persist();
+    renderCollections();
+  }
+
+  function collectRequestNames() {
+    var names = [];
+    function walk(items) {
+      (items || []).forEach(function (item) {
+        if (!item) return;
+        if (item.type === "folder") walk(item.items);
+        else names.push(item.name || "");
+      });
+    }
+    (state.collections || []).forEach(function (col) {
+      walk(col.items);
+    });
+    return names;
+  }
+
+  function nextConnectionName() {
+    var used = collectRequestNames();
+    var base = "新连接";
+    if (used.indexOf(base) === -1) return base;
+    var n = 2;
+    while (used.indexOf(base + " " + n) !== -1) n += 1;
+    return base + " " + n;
+  }
+
+  function ensureTargetCollection() {
+    var col = null;
+    if (current.collectionId) {
+      col = state.collections.find(function (item) {
+        return item.id === current.collectionId;
+      });
+    }
+    if (!col && state.collections.length) col = state.collections[0];
+    if (!col) {
+      col = { id: IACStorage.uid("col"), name: "我的集合", items: [] };
+      state.collections.push(col);
+    }
+    col.items = col.items || [];
+    return col;
+  }
+
+  function createNewConnection() {
+    confirmIfDirty().then(function (ok) {
+      if (!ok) return;
+      var col = ensureTargetCollection();
+      var req = blankRequest();
+      req.id = IACStorage.uid("req");
+      req.name = nextConnectionName();
+      req.url = "";
+      req.collectionId = col.id;
+      req.folderId = null;
+      IACStorage.upsertRequest(state.collections, col.id, null, req);
+      state.draft = {
+        activeRequestId: req.id,
+        request: clone(req),
+        savedAt: new Date().toISOString()
+      };
+      if (!persist()) return;
+      loadIntoForm(req, { collectionId: col.id, folderId: null });
+      var active = els.collectionsList.querySelector(".list-item.active");
+      if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+      els.reqName.focus();
+      els.reqName.select();
+    });
   }
 
   function showRequestMenu(req, meta) {
     var choice = prompt(
-      "操作该请求：\n1 = 打开\n2 = 复制\n3 = 删除\n请输入数字",
+      "操作该连接：\n1 = 打开\n2 = 复制\n3 = 删除\n4 = 改名\n请输入数字",
       "1"
     );
     if (choice === "1") openRequestSafe(req, meta);
     else if (choice === "2") duplicateSavedRequest(req, meta);
     else if (choice === "3") {
-      if (!confirm("从集合中删除「" + (req.name || req.url) + "」？")) return;
+      if (!confirm("从集合中删除「" + (req.name || "未命名连接") + "」？")) return;
       IACStorage.removeItem(state.collections, req.id);
       if (activeRequestId === req.id) {
         current.id = null;
         activeRequestId = null;
+        current.name = "";
         markClean();
       }
       persist();
       renderCollections();
+    } else if (choice === "4") {
+      var renamed = prompt("连接名称", req.name || "");
+      if (renamed == null) return;
+      renameSavedRequest(req.id, renamed);
     }
   }
 
@@ -877,7 +1089,7 @@
     root.innerHTML = "";
     if (!state.collections.length) {
       root.innerHTML =
-        '<div class="list-empty"><strong>还没有集合</strong>点击右上角 + 新建集合，或保存当前请求自动创建。</div>';
+        '<div class="list-empty"><strong>还没有连接</strong>点「新建连接」开始，已保存的连接会出现在这里。</div>';
       return;
     }
     state.collections.forEach(function (col) {
@@ -909,7 +1121,7 @@
       list.className = "collection-reqs";
       if (!col.items || !col.items.length) {
         list.innerHTML =
-          '<div class="list-empty"><strong>空集合</strong>保存请求或新建文件夹开始组织接口。</div>';
+          '<div class="list-empty"><strong>空集合</strong>点「新建连接」，或保存当前请求到这里。</div>';
       } else {
         renderItems(list, col.items, { collectionId: col.id, folderId: null });
       }
@@ -1025,7 +1237,7 @@
 
     if (!lastResponse) {
       target.textContent =
-        "发送请求后在此查看结果。空状态时从左侧打开集合请求，或直接填写 URL 发送。";
+        "发送请求后在此查看结果。从左侧打开已保存的连接，或点「新建连接」开始。";
       els.respSearchMeta.textContent = "";
       return;
     }
@@ -1407,6 +1619,38 @@
     });
     document.getElementById("btn-env-delete").addEventListener("click", deleteActiveEnvironment);
 
+    document.getElementById("btn-request-new").addEventListener("click", createNewConnection);
+    els.reqName.addEventListener("input", function () {
+      current.name = els.reqName.value;
+      updateDirtyUi();
+      if (!current.id) scheduleDraftSave();
+      cancelNameTimer();
+      var requestId = current.id;
+      nameTimer = setTimeout(function () {
+        nameTimer = null;
+        if (!requestId || current.id !== requestId) return;
+        renameSavedRequest(requestId, els.reqName.value, { keepInput: true });
+      }, 280);
+    });
+    els.reqName.addEventListener("blur", function () {
+      if (nameTimer) clearTimeout(nameTimer);
+      nameTimer = null;
+      var name = els.reqName.value.trim();
+      if (current.id) {
+        renameSavedRequest(current.id, name || "未命名连接");
+      } else {
+        current.name = name;
+        updateDirtyUi();
+        scheduleDraftSave();
+      }
+    });
+    els.reqName.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        els.reqName.blur();
+      }
+    });
+
     document.getElementById("btn-collection-add").addEventListener("click", function () {
       document.getElementById("collection-name").value = "";
       els.dlgCollection.showModal();
@@ -1645,6 +1889,12 @@
 
     document.addEventListener("keydown", function (e) {
       var meta = e.ctrlKey || e.metaKey;
+      if (meta && (e.key === "n" || e.key === "N")) {
+        e.preventDefault();
+        if (!dialogOpen()) createNewConnection();
+        return;
+      }
+      if (dialogOpen()) return;
       if (meta && e.key === "Enter") {
         e.preventDefault();
         sendRequest();
@@ -1661,16 +1911,31 @@
     });
   }
 
+  function sameRequestContent(a, b) {
+    function content(req) {
+      var copy = Object.assign({}, req || {});
+      copy.collectionId = null;
+      copy.folderId = null;
+      return snapshotOf(copy);
+    }
+    return content(a) === content(b);
+  }
+
   function restoreDraftOrDefault() {
     if (state.draft && state.draft.request) {
-      loadIntoForm(state.draft.request, {
-        collectionId: state.draft.request.collectionId || null,
-        folderId: state.draft.request.folderId || null
+      var draftReq = state.draft.request;
+      loadIntoForm(draftReq, {
+        collectionId: draftReq.collectionId || null,
+        folderId: draftReq.folderId || null
       });
       if (state.draft.activeRequestId) activeRequestId = state.draft.activeRequestId;
-      // draft itself means potentially dirty vs last clean collection copy
-      cleanSnapshot = "";
-      updateDirtyUi();
+      var saved = draftReq.id ? IACStorage.findRequest(state.collections, draftReq.id) : null;
+      if (saved && sameRequestContent(saved.request, current)) markClean();
+      else {
+        cleanSnapshot = "";
+        updateDirtyUi();
+      }
+      renderCollections();
       return;
     }
     loadIntoForm(blankRequest());

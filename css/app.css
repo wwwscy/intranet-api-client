@@ -95,9 +95,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-.side-actions { display: flex; gap: 4px; align-items: center; }
+.side-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+#btn-request-new { font-weight: 700; }
 
 .side-head h2,
 .response h2 {
@@ -139,6 +142,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-size: 11px;
   font-weight: 700;
   color: var(--accent);
+}
+.list-item.request-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  cursor: pointer;
+}
+.list-item .list-main { min-width: 0; }
+.rename-input {
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 13px;
+  font-weight: 650;
 }
 .list-empty {
   padding: 18px 14px;
@@ -214,12 +229,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
   margin-bottom: 8px;
   min-height: 22px;
 }
-.req-title {
+.req-name-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.req-name {
   font-size: 14px;
   font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: min(320px, 46vw);
+  min-width: 140px;
+  padding: 4px 8px;
 }
 .dirty-badge {
   font-size: 11px;

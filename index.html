@@ -32,6 +32,7 @@
         <div class="side-head">
           <h2>集合</h2>
           <div class="side-actions">
+            <button type="button" class="btn-ghost" id="btn-request-new" title="新建空白连接，不会覆盖已保存的连接">新建连接</button>
             <button type="button" class="btn-ghost" id="btn-folder-add" title="在集合中新建文件夹">文件夹</button>
             <button type="button" class="btn-ghost" id="btn-collection-add" title="新建集合">+</button>
           </div>
@@ -59,9 +60,10 @@
     <main class="main">
       <header class="topbar">
         <div class="req-title-row">
-          <div class="req-title" id="req-title">未保存请求</div>
+          <label class="req-name-label" for="req-name">连接名称</label>
+          <input id="req-name" class="input req-name" type="text" placeholder="未保存的连接" spellcheck="false" autocomplete="off" aria-label="连接名称" />
           <div class="dirty-badge hidden" id="dirty-badge" title="有未保存修改">未保存</div>
-          <div class="shortcut-hint" title="快捷键">Ctrl+Enter 发送 · Ctrl+S 保存 · Ctrl+D 复制 · Alt+E 切换环境</div>
+          <div class="shortcut-hint" title="Ctrl+N 新建连接 · Ctrl+Enter 发送 · Ctrl+S 保存 · Ctrl+D 复制 · Alt+E 切换环境">Ctrl+N 新建 · Ctrl+Enter 发送 · Ctrl+S 保存 · Alt+E 环境</div>
         </div>
         <div class="env-bar">
           <label class="env-switch">
@@ -260,7 +262,7 @@
           </nav>
           <input id="resp-search" class="input resp-search" type="search" placeholder="在响应中搜索…" />
         </div>
-        <pre id="resp-body" class="code-view">发送请求后在此查看结果。空状态时从左侧打开集合请求，或直接填写 URL 发送。</pre>
+        <pre id="resp-body" class="code-view">发送请求后在此查看结果。从左侧打开已保存的连接，或点「新建连接」开始。</pre>
         <pre id="resp-headers" class="code-view hidden"></pre>
         <pre id="resp-tests" class="code-view hidden"></pre>
         <div class="resp-search-meta" id="resp-search-meta"></div>
