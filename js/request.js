@@ -22,18 +22,131 @@
     return out;
   }
 
-  function buildUrl(url, params, map) {
-    var resolved = IACEnv.interpolate(url || "", map).trim();
-    var query = [];
-    (params || []).forEach(function (row) {
-      if (!row || !row.enabled || !row.key) return;
-      var k = IACEnv.interpolate(row.key, map);
-      var v = IACEnv.interpolate(row.value == null ? "" : row.value, map);
-      if (!k) return;
-      query.push(encodeURIComponent(k) + "=" + encodeURIComponent(v));
+  function splitUrl(url) {
+    var raw = url == null ? "" : String(url);
+    var hash = "";
+    var hashAt = raw.indexOf("#");
+    if (hashAt >= 0) {
+      hash = raw.slice(hashAt);
+      raw = raw.slice(0, hashAt);
+    }
+    var queryAt = raw.indexOf("?");
+    return {
+      path: queryAt >= 0 ? raw.slice(0, queryAt) : raw,
+      query: queryAt >= 0 ? raw.slice(queryAt + 1) : "",
+      hash: hash
+    };
+  }
+
+  function encodeQueryComponent(text) {
+    return encodeURIComponent(text == null ? "" : String(text))
+      .replace(/%7B/g, "{")
+      .replace(/%7D/g, "}");
+  }
+
+  function encodeSentComponent(text) {
+    var raw = text == null ? "" : String(text);
+    return raw.split(/(\{\{[^{}]+\}\})/).map(function (part, index) {
+      if (index % 2 === 1) return part;
+      return encodeURIComponent(part);
+    }).join("");
+  }
+
+  function decodeQueryComponent(text) {
+    var raw = text == null ? "" : String(text);
+    if (!raw) return "";
+    try {
+      return decodeURIComponent(raw.replace(/\+/g, "%2B"));
+    } catch (err) {
+      return raw;
+    }
+  }
+
+  function parseQuery(query) {
+    var rows = [];
+    if (!query) return rows;
+    String(query).split("&").forEach(function (part) {
+      if (!part) return;
+      var eq = part.indexOf("=");
+      var key = eq >= 0 ? part.slice(0, eq) : part;
+      var value = eq >= 0 ? part.slice(eq + 1) : "";
+      rows.push({
+        key: decodeQueryComponent(key),
+        value: decodeQueryComponent(value),
+        enabled: true
+      });
     });
-    if (!query.length) return resolved;
-    return resolved + (resolved.indexOf("?") >= 0 ? "&" : "?") + query.join("&");
+    return rows;
+  }
+
+  function applyQuery(url, rows) {
+    var parts = splitUrl(url);
+    var pairs = [];
+    (rows || []).forEach(function (row) {
+      if (!row || row.enabled === false) return;
+      var key = row.key == null ? "" : String(row.key);
+      var value = row.value == null ? "" : String(row.value);
+      if (!key && !value) return;
+      pairs.push(encodeQueryComponent(key) + "=" + encodeQueryComponent(value));
+    });
+    var query = pairs.join("&");
+    return parts.path + (query ? "?" + query : "") + parts.hash;
+  }
+
+  function syncQuery(url, params) {
+    var rawUrl = url == null ? "" : String(url);
+    var fromUrl = parseQuery(splitUrl(rawUrl).query);
+    var fromTable = [];
+    (params || []).forEach(function (row) {
+      if (!row) return;
+      var key = row.key == null ? "" : String(row.key);
+      var value = row.value == null ? "" : String(row.value);
+      if (!key && !value) return;
+      fromTable.push({
+        key: key,
+        value: value,
+        enabled: row.enabled !== false
+      });
+    });
+    var merged = fromTable.slice();
+    fromUrl.forEach(function (row) {
+      var exists = merged.some(function (item) {
+        return item.key === row.key && item.value === row.value;
+      });
+      if (!exists) merged.push(row);
+    });
+    if (!merged.length) {
+      return {
+        url: applyQuery(rawUrl, []),
+        params: [{ key: "", value: "", enabled: true }]
+      };
+    }
+    return {
+      url: applyQuery(rawUrl, merged),
+      params: merged
+    };
+  }
+
+  function buildUrl(url, params, map) {
+    var parts = splitUrl(String(url || "").trim());
+    var path = IACEnv.interpolate(parts.path, map);
+    var hash = IACEnv.interpolate(parts.hash, map);
+    var queryParts = [];
+    var sawParam = false;
+    (params || []).forEach(function (row) {
+      if (!row || row.enabled === false) return;
+      var rawKey = row.key == null ? "" : String(row.key);
+      var rawValue = row.value == null ? "" : String(row.value);
+      if (!rawKey && !rawValue) return;
+      sawParam = true;
+      queryParts.push(
+        encodeSentComponent(IACEnv.interpolate(rawKey, map)) +
+          "=" +
+          encodeSentComponent(IACEnv.interpolate(rawValue, map))
+      );
+    });
+    var query = sawParam ? queryParts.join("&") : IACEnv.interpolate(parts.query, map);
+    return path + (query ? "?" + query : "") + hash;
   }
 
   function hostFromUrl(url) {
@@ -433,6 +546,10 @@
     previewSubstitution: previewSubstitution,
     prettyBody: prettyBody,
     buildUrl: buildUrl,
+    splitUrl: splitUrl,
+    parseQuery: parseQuery,
+    applyQuery: applyQuery,
+    syncQuery: syncQuery,
     cookieHeaderForUrl: cookieHeaderForUrl,
     parseSetCookieLines: parseSetCookieLines,
     hostFromUrl: hostFromUrl

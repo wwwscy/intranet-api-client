@@ -11,6 +11,8 @@
   var dirtyResolver = null;
   var draftTimer = null;
   var nameTimer = null;
+  var querySyncLock = false;
+  var paramSyncPath = null;
   var envEditorOpen = false;
   var envPersistTimer = null;
 
@@ -250,6 +252,10 @@
       current.folderId = meta.folderId || null;
     }
     activeRequestId = current.id || null;
+    var syncedQuery = IACRequest.syncQuery(current.url, current.params);
+    current.url = syncedQuery.url;
+    current.params = syncedQuery.params;
+    paramSyncPath = IACRequest.splitUrl(current.url || "").path;
 
     els.method.value = current.method || "GET";
     els.url.value = current.url || "";
@@ -278,14 +284,69 @@
   function renderKv(container, rows) {
     container.innerHTML = "";
     (rows || []).forEach(function (row) {
-      container.appendChild(kvRow(row, {
-        preview: true,
-        onInput: function () {
-          updateSubstitutionPreview();
-          scheduleDraftSave();
-        }
-      }));
+      container.appendChild(kvRow(row, kvEditorOptions(container)));
     });
+  }
+
+  function kvEditorOptions(container) {
+    return {
+      preview: true,
+      onInput: function () {
+        if (container === els.paramsRows) writeUrlFromParams();
+        updateSubstitutionPreview();
+        scheduleDraftSave();
+      },
+      onRemove: function () {
+        if (container === els.paramsRows) writeUrlFromParams();
+        updateSubstitutionPreview();
+        scheduleDraftSave();
+      }
+    };
+  }
+
+  function sameParamRows(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if ((a[i].enabled === false) !== (b[i].enabled === false)) return false;
+      if ((a[i].key || "") !== (b[i].key || "")) return false;
+      if ((a[i].value || "") !== (b[i].value || "")) return false;
+    }
+    return true;
+  }
+
+  function fillParamsFromUrl() {
+    if (querySyncLock) return;
+    var parts = IACRequest.splitUrl(els.url.value);
+    var parsed = IACRequest.parseQuery(parts.query);
+    var existing = readKv(els.paramsRows);
+    var disabled = [];
+    if (paramSyncPath === parts.path) {
+      disabled = existing.filter(function (row) {
+        if (row.enabled !== false) return false;
+        if (!row.key && !row.value) return false;
+        return !parsed.some(function (item) {
+          return item.key === row.key && item.value === row.value;
+        });
+      });
+    }
+    paramSyncPath = parts.path;
+    var merged = parsed.concat(disabled);
+    if (!merged.length) merged = [{ key: "", value: "", enabled: true }];
+    if (sameParamRows(existing, merged)) return;
+    querySyncLock = true;
+    renderKv(els.paramsRows, merged);
+    updateParamsEmpty();
+    querySyncLock = false;
+  }
+
+  function writeUrlFromParams() {
+    if (querySyncLock) return;
+    var next = IACRequest.applyQuery(els.url.value, readKv(els.paramsRows));
+    paramSyncPath = IACRequest.splitUrl(next).path;
+    if (next === els.url.value) return;
+    querySyncLock = true;
+    els.url.value = next;
+    querySyncLock = false;
   }
 
   function kvRow(row, options) {
@@ -1529,6 +1590,7 @@
       }
     });
     els.url.addEventListener("input", function () {
+      fillParamsFromUrl();
       updateVarHints();
       scheduleDraftSave();
     });
@@ -1583,8 +1645,9 @@
       btn.addEventListener("click", function () {
         var which = btn.dataset.kvAdd;
         var container = which === "params" ? els.paramsRows : els.headersRows;
-        container.appendChild(kvRow({ key: "", value: "", enabled: true }));
+        container.appendChild(kvRow({ key: "", value: "", enabled: true }, kvEditorOptions(container)));
         updateParamsEmpty();
+        if (which === "params") writeUrlFromParams();
         scheduleDraftSave();
       });
     });
@@ -1914,6 +1977,9 @@
   function sameRequestContent(a, b) {
     function content(req) {
       var copy = Object.assign({}, req || {});
+      var synced = IACRequest.syncQuery(copy.url, copy.params);
+      copy.url = synced.url;
+      copy.params = synced.params;
       copy.collectionId = null;
       copy.folderId = null;
       return snapshotOf(copy);
