@@ -273,6 +273,35 @@
     return tests;
   }
 
+  function previewSubstitution(req, map) {
+    var safeReq = req || {};
+    var url = buildUrl(safeReq.url, safeReq.params, map);
+    var headers = buildHeaders(safeReq, map, {
+      url: url,
+      cookies: [],
+      autoApplyCookies: false
+    });
+    var body = buildBody(safeReq, map);
+    var missing = [];
+    function collect(text) {
+      IACEnv.unresolved(text).forEach(function (key) {
+        if (missing.indexOf(key) < 0) missing.push(key);
+      });
+    }
+    collect(url);
+    Object.keys(headers).forEach(function (key) {
+      collect(key);
+      collect(headers[key]);
+    });
+    if (typeof body === "string") collect(body);
+    return {
+      url: url,
+      headers: headers,
+      bodyText: body == null ? "" : String(body),
+      missing: missing
+    };
+  }
+
   function send(req, options) {
     var env = IACEnv.getActiveEnv(options.state);
     var map = IACEnv.buildMap(env);
@@ -401,6 +430,7 @@
 
   global.IACRequest = {
     send: send,
+    previewSubstitution: previewSubstitution,
     prettyBody: prettyBody,
     buildUrl: buildUrl,
     cookieHeaderForUrl: cookieHeaderForUrl,

@@ -41,6 +41,14 @@
             { key: "baseUrl", value: "https://httpbin.org", enabled: true },
             { key: "token", value: "", enabled: true }
           ]
+        },
+        {
+          id: "env_test",
+          name: "测试",
+          variables: [
+            { key: "baseUrl", value: "https://httpbin.org/anything", enabled: true },
+            { key: "token", value: "test-token", enabled: true }
+          ]
         }
       ],
       collections: [
@@ -112,6 +120,35 @@
     };
   }
 
+  function normalizeVariable(variable) {
+    if (!variable || typeof variable !== "object") return null;
+    var key = variable.key == null ? "" : String(variable.key);
+    var value = variable.value == null ? "" : String(variable.value);
+    if (!key.trim() && !value.trim()) return null;
+    return {
+      key: key,
+      value: value,
+      enabled: variable.enabled !== false
+    };
+  }
+
+  function normalizeEnvironment(env) {
+    if (!env || typeof env !== "object") return null;
+    var variables = Array.isArray(env.variables) ? env.variables : [];
+    return {
+      id: env.id ? String(env.id) : uid("env"),
+      name: env.name ? String(env.name) : "未命名环境",
+      variables: variables.map(normalizeVariable).filter(Boolean)
+    };
+  }
+
+  function normalizeEnvironments(list, fallback) {
+    var source = Array.isArray(list) && list.length ? list : fallback;
+    var envs = (source || []).map(normalizeEnvironment).filter(Boolean);
+    if (!envs.length) envs = (fallback || []).map(normalizeEnvironment).filter(Boolean);
+    return envs;
+  }
+
   function migrate(parsed) {
     var base = defaultState();
     if (!parsed || typeof parsed !== "object") return base;
@@ -120,13 +157,16 @@
       ? parsed.collections.map(normalizeCollection).filter(Boolean)
       : base.collections;
 
+    var environments = normalizeEnvironments(parsed.environments, base.environments);
+    var activeEnvId = parsed.activeEnvId ? String(parsed.activeEnvId) : base.activeEnvId;
+    if (!environments.some(function (env) { return env.id === activeEnvId; })) {
+      activeEnvId = environments[0].id;
+    }
+
     return {
       version: SCHEMA_VERSION,
-      activeEnvId: parsed.activeEnvId || base.activeEnvId,
-      environments:
-        Array.isArray(parsed.environments) && parsed.environments.length
-          ? parsed.environments
-          : base.environments,
+      activeEnvId: activeEnvId,
+      environments: environments,
       collections: collections,
       history: Array.isArray(parsed.history) ? parsed.history : [],
       authPresets: Array.isArray(parsed.authPresets) ? parsed.authPresets : [],

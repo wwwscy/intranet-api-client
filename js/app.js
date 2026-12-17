@@ -10,6 +10,8 @@
   var importMode = "replace";
   var dirtyResolver = null;
   var draftTimer = null;
+  var envEditorOpen = false;
+  var envPersistTimer = null;
 
   var els = {
     method: document.getElementById("method"),
@@ -21,6 +23,15 @@
     useProxy: document.getElementById("use-proxy"),
     proxyUrl: document.getElementById("proxy-url"),
     envSelect: document.getElementById("env-select"),
+    envSelectMain: document.getElementById("env-select-main"),
+    envChips: document.getElementById("env-chips"),
+    envEditor: document.getElementById("env-editor"),
+    envName: document.getElementById("env-name"),
+    envVarsRows: document.getElementById("env-vars-rows"),
+    urlResolved: document.getElementById("url-resolved"),
+    substExtra: document.getElementById("subst-extra"),
+    authResolved: document.getElementById("auth-resolved"),
+    bodyResolved: document.getElementById("body-resolved"),
     collectionsList: document.getElementById("collections-list"),
     historyList: document.getElementById("history-list"),
     paramsRows: document.getElementById("params-rows"),
@@ -53,7 +64,6 @@
     reqTitle: document.getElementById("req-title"),
     dirtyBadge: document.getElementById("dirty-badge"),
     persistStatus: document.getElementById("persist-status"),
-    dlgEnv: document.getElementById("dlg-env"),
     dlgSave: document.getElementById("dlg-save"),
     dlgCollection: document.getElementById("dlg-collection"),
     dlgFolder: document.getElementById("dlg-folder"),
@@ -92,7 +102,8 @@
     els.persistStatus.className = "persist-status" + (level ? " " + level : "");
   }
 
-  function persist() {
+  function persist(options) {
+    if (envEditorOpen && !(options && options.skipEnvFlush)) flushEnvEditor();
     state.settings.useProxy = !!els.useProxy.checked;
     state.settings.proxyUrl = els.proxyUrl.value.trim() || "http://127.0.0.1:3927";
     state.settings.autoApplyCookies = !!els.autoCookies.checked;
@@ -226,36 +237,49 @@
 
   function renderKv(container, rows) {
     container.innerHTML = "";
-    (rows || []).forEach(function (row, idx) {
-      container.appendChild(kvRow(row, idx));
+    (rows || []).forEach(function (row) {
+      container.appendChild(kvRow(row, {
+        preview: true,
+        onInput: function () {
+          updateSubstitutionPreview();
+          scheduleDraftSave();
+        }
+      }));
     });
   }
 
-  function kvRow(row) {
+  function kvRow(row, options) {
+    options = options || {};
     var wrap = document.createElement("div");
-    wrap.className = "kv-row";
+    wrap.className = "kv-row" + (options.preview ? " has-preview" : "");
+
+    function notify() {
+      if (options.preview) paintRowPreview(wrap);
+      if (options.onInput) options.onInput();
+      else scheduleDraftSave();
+    }
 
     var enabled = document.createElement("input");
     enabled.type = "checkbox";
     enabled.checked = row.enabled !== false;
     enabled.title = "启用";
-    enabled.addEventListener("change", scheduleDraftSave);
+    enabled.addEventListener("change", notify);
 
     var key = document.createElement("input");
     key.className = "input";
     key.type = "text";
-    key.placeholder = "名称";
+    key.placeholder = options.keyPlaceholder || "名称";
     key.value = row.key || "";
     key.spellcheck = false;
-    key.addEventListener("input", scheduleDraftSave);
+    key.addEventListener("input", notify);
 
     var value = document.createElement("input");
     value.className = "input";
     value.type = "text";
-    value.placeholder = "值";
+    value.placeholder = options.valuePlaceholder || "值";
     value.value = row.value || "";
     value.spellcheck = false;
-    value.addEventListener("input", scheduleDraftSave);
+    value.addEventListener("input", notify);
 
     var del = document.createElement("button");
     del.type = "button";
@@ -264,13 +288,23 @@
     del.addEventListener("click", function () {
       wrap.remove();
       updateParamsEmpty();
-      scheduleDraftSave();
+      if (options.onRemove) options.onRemove();
+      else {
+        updateSubstitutionPreview();
+        scheduleDraftSave();
+      }
     });
 
     wrap.appendChild(enabled);
     wrap.appendChild(key);
     wrap.appendChild(value);
     wrap.appendChild(del);
+    if (options.preview) {
+      var preview = document.createElement("div");
+      preview.className = "kv-resolved is-empty";
+      wrap.appendChild(preview);
+      paintRowPreview(wrap);
+    }
     return wrap;
   }
 
@@ -315,24 +349,107 @@
     return IACEnv.buildMap(IACEnv.getActiveEnv(state));
   }
 
-  function updateVarHints() {
+  function clipText(text, max) {
+    var compact = String(text || "").replace(/\s+/g, " ").trim();
+    if (compact.length <= max) return compact;
+    return compact.slice(0, max) + "…";
+  }
+
+  function paintRowPreview(row) {
+    var preview = row.querySelector(".kv-resolved");
+    if (!preview) return;
+    var inputs = row.querySelectorAll("input");
+    var key = inputs[1].value;
+    var value = inputs[2].value;
+    if (!/\{\{/.test(key + value)) {
+      preview.textContent = "";
+      preview.classList.add("is-empty");
+      preview.classList.remove("missing");
+      return;
+    }
     var map = activeVarMap();
+    var resolvedKey = IACEnv.interpolate(key, map);
+    var resolvedValue = IACEnv.interpolate(value, map);
+    var missing = IACEnv.unresolved(resolvedKey + resolvedValue);
+    preview.classList.remove("is-empty");
+    preview.classList.toggle("missing", missing.length > 0);
+    preview.textContent = "替换后：" + resolvedKey + " = " + resolvedValue;
+  }
+
+  function paintKvPreviews(container) {
+    if (!container) return;
+    container.querySelectorAll(".kv-row").forEach(paintRowPreview);
+  }
+
+  function authPreviewLine(auth, map) {
+    if (!auth || !auth.type || auth.type === "none") return "";
+    if (auth.type === "bearer") {
+      var token = IACEnv.interpolate(auth.token || "", map);
+      return "认证：Bearer " + (token || "（空）");
+    }
+    if (auth.type === "basic") {
+      return (
+        "认证：Basic " +
+        IACEnv.interpolate(auth.username || "", map) +
+        " / " +
+        IACEnv.interpolate(auth.password || "", map)
+      );
+    }
+    if (auth.type === "custom") {
+      var name = IACEnv.interpolate(auth.headerName || "", map);
+      var value = IACEnv.interpolate(auth.headerValue || "", map);
+      return "认证：" + (name || "（未填名称）") + " = " + value;
+    }
+    return "";
+  }
+
+  function updateSubstitutionPreview() {
+    syncFromForm();
+    var map = activeVarMap();
+    var preview = IACRequest.previewSubstitution(current, map);
     els.urlPreview.innerHTML = IACEnv.highlightHtml(els.url.value, map);
+    var urlMissing = IACEnv.unresolved(preview.url);
+    els.urlResolved.textContent = "将发送：" + (current.method || "GET") + " " + preview.url;
+    els.urlResolved.classList.toggle("missing", urlMissing.length > 0);
+
+    var extras = [];
+    var authLine = authPreviewLine(current.auth, map);
+    if (authLine) extras.push(authLine);
+    (current.headers || []).forEach(function (header) {
+      if (!header || header.enabled === false || !header.key) return;
+      if (!/\{\{/.test(String(header.key) + String(header.value || ""))) return;
+      extras.push(
+        "请求头 " +
+          IACEnv.interpolate(header.key, map) +
+          ": " +
+          IACEnv.interpolate(header.value || "", map)
+      );
+    });
+    var bodyHasVar = false;
+    if (current.body.type === "json" || current.body.type === "text") {
+      bodyHasVar = /\{\{/.test(current.body.raw || "");
+    } else if (current.body.type === "form") {
+      bodyHasVar = (current.body.form || []).some(function (row) {
+        return row && /\{\{/.test(String(row.key || "") + String(row.value || ""));
+      });
+    }
+    if (bodyHasVar) extras.push("正文：" + clipText(preview.bodyText || "（空）", 180));
+    els.substExtra.textContent = extras.join("\n");
+
     if (els.bodyType.value === "json" || els.bodyType.value === "text") {
       var vars = IACEnv.listVars(els.bodyRaw.value);
-      if (!vars.length) {
-        els.bodyVarHint.textContent = "";
-      } else {
+      if (!vars.length) els.bodyVarHint.textContent = "";
+      else {
         els.bodyVarHint.innerHTML =
           "变量：" +
           vars
-            .map(function (v) {
-              var known = Object.prototype.hasOwnProperty.call(map, v.key);
+            .map(function (item) {
+              var known = Object.prototype.hasOwnProperty.call(map, item.key);
               return (
                 '<mark class="var-chip ' +
                 (known ? "known" : "missing") +
                 '">' +
-                v.raw +
+                item.raw +
                 "</mark>"
               );
             })
@@ -341,18 +458,228 @@
     } else {
       els.bodyVarHint.textContent = "";
     }
+
+    if (bodyHasVar) {
+      var resolvedBody = preview.bodyText || "（空）";
+      els.bodyResolved.textContent = "替换后：" + resolvedBody;
+      els.bodyResolved.classList.toggle("missing", IACEnv.unresolved(resolvedBody).length > 0);
+    } else {
+      els.bodyResolved.textContent = "";
+      els.bodyResolved.classList.remove("missing");
+    }
+
+    if (authLine) {
+      els.authResolved.textContent = "将发送 " + authLine.replace(/^认证：/, "");
+      els.authResolved.classList.toggle("missing", IACEnv.unresolved(authLine).length > 0);
+    } else {
+      els.authResolved.textContent = "";
+      els.authResolved.classList.remove("missing");
+    }
+
+    paintKvPreviews(els.paramsRows);
+    paintKvPreviews(els.headersRows);
+    paintKvPreviews(els.bodyForm);
   }
 
-  function renderEnvs() {
-    els.envSelect.innerHTML = "";
+  function updateVarHints() {
+    updateSubstitutionPreview();
+  }
+
+  function fillEnvSelect(select) {
+    select.innerHTML = "";
     state.environments.forEach(function (env) {
       var opt = document.createElement("option");
       opt.value = env.id;
-      opt.textContent = env.name;
+      opt.textContent = env.name || "未命名环境";
       if (env.id === state.activeEnvId) opt.selected = true;
-      els.envSelect.appendChild(opt);
+      select.appendChild(opt);
     });
-    updateVarHints();
+  }
+
+  function renderEnvSelects() {
+    fillEnvSelect(els.envSelect);
+    fillEnvSelect(els.envSelectMain);
+  }
+
+  function renderEnvChips() {
+    var env = IACEnv.getActiveEnv(state);
+    var vars = (env.variables || []).filter(function (variable) {
+      return variable && variable.enabled !== false && variable.key;
+    });
+    els.envChips.innerHTML = "";
+    if (!vars.length) {
+      var empty = document.createElement("span");
+      empty.className = "env-chips-empty";
+      empty.textContent = "还没有变量，点「定义变量」添加";
+      els.envChips.appendChild(empty);
+      return;
+    }
+    vars.forEach(function (variable) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "env-chip";
+      btn.textContent = variable.key + "=" + (variable.value ? variable.value : "（空）");
+      btn.title = "插入 {{" + variable.key + "}} 到光标处";
+      btn.addEventListener("mousedown", function (event) {
+        event.preventDefault();
+      });
+      btn.addEventListener("click", function () {
+        insertVarToken(variable.key);
+      });
+      els.envChips.appendChild(btn);
+    });
+  }
+
+  function flashEnvSelect() {
+    els.envSelectMain.classList.remove("flash");
+    void els.envSelectMain.offsetWidth;
+    els.envSelectMain.classList.add("flash");
+  }
+
+  function flushEnvEditor() {
+    var env = state.environments.find(function (item) {
+      return item.id === state.activeEnvId;
+    });
+    if (!env || !els.envName) return;
+    var name = els.envName.value.trim();
+    env.name = name || "未命名环境";
+    env.variables = readKv(els.envVarsRows);
+  }
+
+  function renderEnvEditor() {
+    var env = IACEnv.getActiveEnv(state);
+    els.envName.value = env.name || "";
+    els.envVarsRows.innerHTML = "";
+    var variables = (env.variables && env.variables.length)
+      ? env.variables
+      : [{ key: "", value: "", enabled: true }];
+    variables.forEach(function (variable) {
+      els.envVarsRows.appendChild(kvRow(variable, {
+        preview: false,
+        keyPlaceholder: "变量名",
+        valuePlaceholder: "变量值",
+        onInput: scheduleEnvPersist,
+        onRemove: scheduleEnvPersist
+      }));
+    });
+  }
+
+  function scheduleEnvPersist() {
+    flushEnvEditor();
+    renderEnvSelects();
+    renderEnvChips();
+    updateSubstitutionPreview();
+    if (envPersistTimer) clearTimeout(envPersistTimer);
+    envPersistTimer = setTimeout(function () {
+      persist();
+    }, 180);
+  }
+
+  function setEnvEditorOpen(open) {
+    envEditorOpen = open;
+    els.envEditor.classList.toggle("hidden", !open);
+    document.getElementById("btn-env-define").textContent = open ? "收起变量" : "定义变量";
+  }
+
+  function openEnvEditor() {
+    setEnvEditorOpen(true);
+    renderEnvEditor();
+    els.envEditor.scrollIntoView({ block: "nearest" });
+    els.envName.focus();
+    els.envName.select();
+  }
+
+  function closeEnvEditor() {
+    flushEnvEditor();
+    persist();
+    setEnvEditorOpen(false);
+    renderEnvSelects();
+    renderEnvChips();
+    updateSubstitutionPreview();
+  }
+
+  function renderEnvs() {
+    var active = IACEnv.getActiveEnv(state);
+    if (active && active.id) state.activeEnvId = active.id;
+    renderEnvSelects();
+    renderEnvChips();
+    if (envEditorOpen) renderEnvEditor();
+    updateSubstitutionPreview();
+  }
+
+  function setActiveEnv(id) {
+    var exists = state.environments.some(function (env) {
+      return env.id === id;
+    });
+    if (!exists) return;
+    if (envEditorOpen) flushEnvEditor();
+    state.activeEnvId = id;
+    persist({ skipEnvFlush: true });
+    renderEnvSelects();
+    renderEnvChips();
+    if (envEditorOpen) renderEnvEditor();
+    updateSubstitutionPreview();
+    flashEnvSelect();
+  }
+
+  function insertVarToken(key) {
+    var token = "{{" + key + "}}";
+    var input = document.activeElement;
+    var inEnvEditor = input && input.closest && input.closest("#env-editor");
+    var editable =
+      input &&
+      (input.tagName === "INPUT" || input.tagName === "TEXTAREA") &&
+      !inEnvEditor &&
+      input.id !== "env-select" &&
+      input.id !== "env-select-main" &&
+      input.id !== "resp-search";
+    if (!editable) input = els.url;
+    var start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    var end = input.selectionEnd == null ? start : input.selectionEnd;
+    input.value = input.value.slice(0, start) + token + input.value.slice(end);
+    var pos = start + token.length;
+    if (input.setSelectionRange) input.setSelectionRange(pos, pos);
+    input.focus();
+    updateSubstitutionPreview();
+    scheduleDraftSave();
+  }
+
+  function addEnvironment(copyFrom) {
+    if (envEditorOpen) flushEnvEditor();
+    var env = {
+      id: IACStorage.uid("env"),
+      name: copyFrom ? (copyFrom.name || "环境") + " 副本" : "新环境",
+      variables: copyFrom
+        ? clone(copyFrom.variables || [])
+        : [{ key: "baseUrl", value: "", enabled: true }]
+    };
+    state.environments.push(env);
+    state.activeEnvId = env.id;
+    persist({ skipEnvFlush: true });
+    setEnvEditorOpen(true);
+    renderEnvs();
+    els.envName.focus();
+    els.envName.select();
+    flashEnvSelect();
+  }
+
+  function deleteActiveEnvironment() {
+    if (state.environments.length <= 1) {
+      alert("至少保留一个环境");
+      return;
+    }
+    var env = IACEnv.getActiveEnv(state);
+    if (!confirm("删除环境「" + (env.name || "未命名环境") + "」？")) return;
+    var keepOpen = envEditorOpen;
+    envEditorOpen = false;
+    state.environments = state.environments.filter(function (item) {
+      return item.id !== env.id;
+    });
+    state.activeEnvId = state.environments[0].id;
+    persist({ skipEnvFlush: true });
+    envEditorOpen = keepOpen;
+    renderEnvs();
+    flashEnvSelect();
   }
 
   function renderAuthPresets() {
@@ -886,9 +1213,7 @@
       return e.id === state.activeEnvId;
     });
     var next = state.environments[(idx + 1) % state.environments.length];
-    state.activeEnvId = next.id;
-    persist();
-    renderEnvs();
+    setActiveEnv(next.id);
   }
 
   function exportData() {
@@ -982,35 +1307,6 @@
     });
   }
 
-  function openEnvDialog() {
-    var select = document.getElementById("dlg-env-select");
-    select.innerHTML = "";
-    state.environments.forEach(function (env) {
-      var opt = document.createElement("option");
-      opt.value = env.id;
-      opt.textContent = env.name;
-      if (env.id === state.activeEnvId) opt.selected = true;
-      select.appendChild(opt);
-    });
-    renderEnvVars(select.value);
-    els.dlgEnv.showModal();
-  }
-
-  function renderEnvVars(envId) {
-    var env = state.environments.find(function (e) {
-      return e.id === envId;
-    });
-    var rows = document.getElementById("env-vars-rows");
-    rows.innerHTML = "";
-    if (!env) return;
-    (env.variables || []).forEach(function (v) {
-      rows.appendChild(kvRow(v));
-    });
-    if (!env.variables || !env.variables.length) {
-      rows.appendChild(kvRow({ key: "", value: "", enabled: true }));
-    }
-  }
-
   function bindEvents() {
     els.btnSend.addEventListener("click", sendRequest);
     els.btnDuplicate.addEventListener("click", duplicateCurrent);
@@ -1038,15 +1334,24 @@
       els.authHeaderName,
       els.authHeaderValue
     ].forEach(function (el) {
-      el.addEventListener("input", scheduleDraftSave);
+      el.addEventListener("input", function () {
+        updateSubstitutionPreview();
+        scheduleDraftSave();
+      });
     });
 
-    els.envSelect.addEventListener("change", function () {
-      state.activeEnvId = els.envSelect.value;
-      persist();
-      updateVarHints();
-    });
+    function onEnvSelect(event) {
+      setActiveEnv(event.target.value);
+    }
+    els.envSelect.addEventListener("change", onEnvSelect);
+    els.envSelectMain.addEventListener("change", onEnvSelect);
     document.getElementById("btn-env-cycle").addEventListener("click", cycleEnv);
+    document.getElementById("btn-env-define").addEventListener("click", function () {
+      if (envEditorOpen) closeEnvEditor();
+      else openEnvEditor();
+    });
+    document.getElementById("btn-env-editor-close").addEventListener("click", closeEnvEditor);
+    els.envName.addEventListener("input", scheduleEnvPersist);
 
     els.useProxy.addEventListener("change", persist);
     els.proxyUrl.addEventListener("change", persist);
@@ -1081,59 +1386,26 @@
       }
     });
 
-    document.getElementById("btn-env-manage").addEventListener("click", openEnvDialog);
-    document.getElementById("btn-env-cancel").addEventListener("click", function () {
-      els.dlgEnv.close();
-    });
-    document.getElementById("dlg-env-select").addEventListener("change", function (e) {
-      renderEnvVars(e.target.value);
-    });
+    document.getElementById("btn-env-manage").addEventListener("click", openEnvEditor);
     document.getElementById("btn-env-var-add").addEventListener("click", function () {
-      document.getElementById("env-vars-rows").appendChild(kvRow({ key: "", value: "", enabled: true }));
+      els.envVarsRows.appendChild(kvRow({ key: "", value: "", enabled: true }, {
+        preview: false,
+        keyPlaceholder: "变量名",
+        valuePlaceholder: "变量值",
+        onInput: scheduleEnvPersist,
+        onRemove: scheduleEnvPersist
+      }));
+      var inputs = els.envVarsRows.querySelectorAll(".kv-row:last-child input");
+      if (inputs[1]) inputs[1].focus();
     });
     document.getElementById("btn-env-new").addEventListener("click", function () {
-      var name = prompt("新环境名称", "开发");
-      if (!name) return;
-      var env = {
-        id: IACStorage.uid("env"),
-        name: name.trim(),
-        variables: [{ key: "baseUrl", value: "", enabled: true }]
-      };
-      state.environments.push(env);
-      state.activeEnvId = env.id;
-      persist();
-      renderEnvs();
-      openEnvDialog();
+      addEnvironment(null);
     });
-    document.getElementById("btn-env-delete").addEventListener("click", function () {
-      if (state.environments.length <= 1) {
-        alert("至少保留一个环境");
-        return;
-      }
-      var id = document.getElementById("dlg-env-select").value;
-      if (!confirm("删除当前环境？")) return;
-      state.environments = state.environments.filter(function (e) {
-        return e.id !== id;
-      });
-      state.activeEnvId = state.environments[0].id;
-      persist();
-      renderEnvs();
-      openEnvDialog();
+    document.getElementById("btn-env-dup").addEventListener("click", function () {
+      if (envEditorOpen) flushEnvEditor();
+      addEnvironment(IACEnv.getActiveEnv(state));
     });
-    document.getElementById("form-env").addEventListener("submit", function (e) {
-      e.preventDefault();
-      var id = document.getElementById("dlg-env-select").value;
-      var env = state.environments.find(function (x) {
-        return x.id === id;
-      });
-      if (env) {
-        env.variables = readKv(document.getElementById("env-vars-rows"));
-        state.activeEnvId = id;
-        persist();
-        renderEnvs();
-      }
-      els.dlgEnv.close();
-    });
+    document.getElementById("btn-env-delete").addEventListener("click", deleteActiveEnvironment);
 
     document.getElementById("btn-collection-add").addEventListener("click", function () {
       document.getElementById("collection-name").value = "";
@@ -1357,6 +1629,7 @@
     });
 
     window.addEventListener("beforeunload", function (e) {
+      if (envEditorOpen) flushEnvEditor();
       syncFromForm();
       state.draft = {
         activeRequestId: activeRequestId,

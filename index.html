@@ -22,10 +22,10 @@
           <h2>环境</h2>
           <div class="side-actions">
             <button type="button" class="btn-ghost" id="btn-env-cycle" title="快速切换环境 (Alt+E)">⇄</button>
-            <button type="button" class="btn-ghost" id="btn-env-manage" title="管理环境">管理</button>
+            <button type="button" class="btn-ghost" id="btn-env-manage" title="在主界面定义环境变量">定义</button>
           </div>
         </div>
-        <select id="env-select" class="input" title="环境快速切换"></select>
+        <select id="env-select" class="input" title="环境快速切换，与主界面同步"></select>
       </div>
 
       <div class="side-section">
@@ -63,6 +63,34 @@
           <div class="dirty-badge hidden" id="dirty-badge" title="有未保存修改">未保存</div>
           <div class="shortcut-hint" title="快捷键">Ctrl+Enter 发送 · Ctrl+S 保存 · Ctrl+D 复制 · Alt+E 切换环境</div>
         </div>
+        <div class="env-bar">
+          <label class="env-switch">
+            <span>当前环境</span>
+            <select id="env-select-main" class="input" title="切换后立即替换 URL、请求头、正文、认证中的 {{变量}}"></select>
+          </label>
+          <button type="button" class="btn-secondary" id="btn-env-define">定义变量</button>
+          <div class="env-chips" id="env-chips" aria-label="当前环境变量"></div>
+        </div>
+        <div class="env-editor hidden" id="env-editor">
+          <div class="env-editor-head">
+            <label class="field grow">
+              <span>环境名称</span>
+              <input id="env-name" class="input" type="text" placeholder="例如：开发、测试、生产" spellcheck="false" />
+            </label>
+            <div class="row-actions">
+              <button type="button" class="btn-ghost" id="btn-env-new">新建环境</button>
+              <button type="button" class="btn-ghost" id="btn-env-dup">复制环境</button>
+              <button type="button" class="btn-ghost danger" id="btn-env-delete">删除环境</button>
+              <button type="button" class="btn-ghost" id="btn-env-var-add">添加变量</button>
+              <button type="button" class="btn-secondary" id="btn-env-editor-close">收起</button>
+            </div>
+          </div>
+          <p class="muted env-editor-note">修改会立即保存。切换环境后，URL、请求头、正文、认证里的 <code>{{变量名}}</code> 马上替换。</p>
+          <div class="env-editor-vars">
+            <div class="kv-head" aria-hidden="true"><span></span><span>变量名</span><span>值</span><span></span></div>
+            <div class="kv-table" id="env-vars-rows"></div>
+          </div>
+        </div>
         <div class="req-line">
           <select id="method" class="input method">
             <option>GET</option>
@@ -80,6 +108,10 @@
           <button type="button" class="btn-primary" id="btn-send" title="发送 (Ctrl+Enter)">发送</button>
           <button type="button" class="btn-secondary" id="btn-save" title="保存到集合 (Ctrl+S)">保存</button>
           <button type="button" class="btn-secondary" id="btn-duplicate" title="复制当前请求 (Ctrl+D)">复制</button>
+        </div>
+        <div class="subst-panel">
+          <div class="url-resolved" id="url-resolved" aria-live="polite"></div>
+          <div class="subst-extra" id="subst-extra" aria-live="polite"></div>
         </div>
         <div class="proxy-row">
           <label class="check">
@@ -165,6 +197,7 @@
                   <input id="auth-header-value" class="input" type="text" placeholder="{{apiKey}}" spellcheck="false" />
                 </label>
               </div>
+              <div class="resolved-line" id="auth-resolved"></div>
             </div>
           </div>
 
@@ -181,6 +214,7 @@
             <textarea id="body-raw" class="code-area" placeholder='{"name":"demo"}' spellcheck="false"></textarea>
             <div id="body-form" class="kv-table hidden"></div>
             <div class="var-hint" id="body-var-hint"></div>
+            <div class="resolved-line" id="body-resolved"></div>
           </div>
 
           <div class="panel" id="panel-scripts">
@@ -233,29 +267,6 @@
       </section>
     </main>
   </div>
-
-  <dialog id="dlg-env" class="modal">
-    <form method="dialog" class="modal-card" id="form-env">
-      <h3>环境变量</h3>
-      <p class="muted">在 URL / Header / Body 中用 <code>{{变量名}}</code> 引用。未定义变量会高亮为橙色。</p>
-      <label class="field">
-        <span>当前环境</span>
-        <select id="dlg-env-select" class="input"></select>
-      </label>
-      <div class="row-actions">
-        <button type="button" class="btn-ghost" id="btn-env-new">新建环境</button>
-        <button type="button" class="btn-ghost danger" id="btn-env-delete">删除环境</button>
-      </div>
-      <div class="kv-toolbar">
-        <button type="button" class="btn-ghost" id="btn-env-var-add">添加变量</button>
-      </div>
-      <div class="kv-table" id="env-vars-rows"></div>
-      <div class="modal-actions">
-        <button type="submit" class="btn-primary" value="ok">保存</button>
-        <button type="button" class="btn-secondary" id="btn-env-cancel">取消</button>
-      </div>
-    </form>
-  </dialog>
 
   <dialog id="dlg-save" class="modal">
     <form method="dialog" class="modal-card" id="form-save">
