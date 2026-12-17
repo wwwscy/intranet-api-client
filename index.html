@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>内网 API 客户端</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <div class="brand-name">内网 API 客户端</div>
+          <div class="brand-sub">轻量 · 免安装</div>
+        </div>
+      </div>
+
+      <div class="side-section">
+        <div class="side-head">
+          <h2>环境</h2>
+          <button type="button" class="btn-ghost" id="btn-env-manage" title="管理环境">管理</button>
+        </div>
+        <select id="env-select" class="input"></select>
+      </div>
+
+      <div class="side-section">
+        <div class="side-head">
+          <h2>集合</h2>
+          <button type="button" class="btn-ghost" id="btn-collection-add" title="新建集合">+</button>
+        </div>
+        <div id="collections-list" class="list"></div>
+      </div>
+
+      <div class="side-section grow">
+        <div class="side-head">
+          <h2>历史</h2>
+          <button type="button" class="btn-ghost" id="btn-history-clear" title="清空历史">清空</button>
+        </div>
+        <div id="history-list" class="list"></div>
+      </div>
+
+      <div class="side-foot">
+        <button type="button" class="btn-secondary" id="btn-export">导出</button>
+        <button type="button" class="btn-secondary" id="btn-import">导入</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden />
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="req-line">
+          <select id="method" class="input method">
+            <option>GET</option>
+            <option>POST</option>
+            <option>PUT</option>
+            <option>PATCH</option>
+            <option>DELETE</option>
+            <option>HEAD</option>
+            <option>OPTIONS</option>
+          </select>
+          <input id="url" class="input url" type="text" placeholder="https://api.example.com/v1/users  支持 {{baseUrl}}" spellcheck="false" />
+          <button type="button" class="btn-primary" id="btn-send">发送</button>
+          <button type="button" class="btn-secondary" id="btn-save" title="保存到集合">保存</button>
+        </div>
+        <div class="proxy-row">
+          <label class="check">
+            <input type="checkbox" id="use-proxy" />
+            <span>经本地代理（绕过 CORS）</span>
+          </label>
+          <input id="proxy-url" class="input proxy" type="text" value="http://127.0.0.1:3927" placeholder="代理地址" />
+          <span class="hint" id="proxy-hint">需先运行 proxy/server.js 或 proxy/server.py</span>
+        </div>
+      </header>
+
+      <section class="editor">
+        <nav class="tabs" role="tablist">
+          <button type="button" class="tab active" data-tab="params">查询参数</button>
+          <button type="button" class="tab" data-tab="headers">请求头</button>
+          <button type="button" class="tab" data-tab="auth">认证</button>
+          <button type="button" class="tab" data-tab="body">正文</button>
+        </nav>
+
+        <div class="tab-panels">
+          <div class="panel active" id="panel-params">
+            <div class="kv-toolbar">
+              <button type="button" class="btn-ghost" data-kv-add="params">添加参数</button>
+            </div>
+            <div class="kv-table" id="params-rows"></div>
+          </div>
+
+          <div class="panel" id="panel-headers">
+            <div class="kv-toolbar">
+              <button type="button" class="btn-ghost" data-kv-add="headers">添加请求头</button>
+            </div>
+            <div class="kv-table" id="headers-rows"></div>
+          </div>
+
+          <div class="panel" id="panel-auth">
+            <div class="auth-form">
+              <label class="field">
+                <span>类型</span>
+                <select id="auth-type" class="input">
+                  <option value="none">无</option>
+                  <option value="bearer">Bearer Token</option>
+                  <option value="basic">Basic Auth</option>
+                  <option value="custom">自定义 Header</option>
+                </select>
+              </label>
+              <div id="auth-bearer" class="auth-fields hidden">
+                <label class="field">
+                  <span>Token</span>
+                  <input id="auth-token" class="input" type="text" placeholder="{{token}} 或直接填写" spellcheck="false" />
+                </label>
+              </div>
+              <div id="auth-basic" class="auth-fields hidden">
+                <label class="field">
+                  <span>用户名</span>
+                  <input id="auth-user" class="input" type="text" spellcheck="false" />
+                </label>
+                <label class="field">
+                  <span>密码</span>
+                  <input id="auth-pass" class="input" type="password" />
+                </label>
+              </div>
+              <div id="auth-custom" class="auth-fields hidden">
+                <label class="field">
+                  <span>Header 名</span>
+                  <input id="auth-header-name" class="input" type="text" placeholder="X-Api-Key" spellcheck="false" />
+                </label>
+                <label class="field">
+                  <span>Header 值</span>
+                  <input id="auth-header-value" class="input" type="text" placeholder="{{apiKey}}" spellcheck="false" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-body">
+            <div class="body-toolbar">
+              <select id="body-type" class="input">
+                <option value="none">无</option>
+                <option value="json">JSON</option>
+                <option value="text">纯文本</option>
+                <option value="form">表单 (x-www-form-urlencoded)</option>
+              </select>
+              <button type="button" class="btn-ghost" id="btn-format-json">格式化 JSON</button>
+            </div>
+            <textarea id="body-raw" class="code-area" placeholder='{"name":"demo"}' spellcheck="false"></textarea>
+            <div id="body-form" class="kv-table hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="response">
+        <div class="resp-head">
+          <h2>响应</h2>
+          <div class="resp-meta" id="resp-meta">尚未发送</div>
+        </div>
+        <nav class="tabs" role="tablist">
+          <button type="button" class="tab active" data-resp-tab="body">正文</button>
+          <button type="button" class="tab" data-resp-tab="headers">响应头</button>
+        </nav>
+        <pre id="resp-body" class="code-view">发送请求后在此查看结果。</pre>
+        <pre id="resp-headers" class="code-view hidden"></pre>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="dlg-env" class="modal">
+    <form method="dialog" class="modal-card" id="form-env">
+      <h3>环境变量</h3>
+      <p class="muted">在 URL / Header / Body 中用 <code>{{变量名}}</code> 引用。</p>
+      <label class="field">
+        <span>当前环境</span>
+        <select id="dlg-env-select" class="input"></select>
+      </label>
+      <div class="row-actions">
+        <button type="button" class="btn-ghost" id="btn-env-new">新建环境</button>
+        <button type="button" class="btn-ghost danger" id="btn-env-delete">删除环境</button>
+      </div>
+      <div class="kv-toolbar">
+        <button type="button" class="btn-ghost" id="btn-env-var-add">添加变量</button>
+      </div>
+      <div class="kv-table" id="env-vars-rows"></div>
+      <div class="modal-actions">
+        <button type="submit" class="btn-primary" value="ok">保存</button>
+        <button type="button" class="btn-secondary" id="btn-env-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-save" class="modal">
+    <form method="dialog" class="modal-card" id="form-save">
+      <h3>保存到集合</h3>
+      <label class="field">
+        <span>名称</span>
+        <input id="save-name" class="input" type="text" required placeholder="获取用户列表" />
+      </label>
+      <label class="field">
+        <span>集合</span>
+        <select id="save-collection" class="input"></select>
+      </label>
+      <div class="modal-actions">
+        <button type="submit" class="btn-primary" value="ok">保存</button>
+        <button type="button" class="btn-secondary" id="btn-save-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-collection" class="modal">
+    <form method="dialog" class="modal-card" id="form-collection">
+      <h3>新建集合</h3>
+      <label class="field">
+        <span>名称</span>
+        <input id="collection-name" class="input" type="text" required placeholder="用户服务" />
+      </label>
+      <div class="modal-actions">
+        <button type="submit" class="btn-primary" value="ok">创建</button>
+        <button type="button" class="btn-secondary" id="btn-collection-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/storage.js"></script>
+  <script src="js/env.js"></script>
+  <script src="js/request.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
