@@ -13,22 +13,28 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <div class="brand-name">内网 API 客户端</div>
-          <div class="brand-sub">轻量 · 免安装</div>
+          <div class="brand-sub">轻量 · 免安装 · 本地持久化</div>
         </div>
       </div>
 
       <div class="side-section">
         <div class="side-head">
           <h2>环境</h2>
-          <button type="button" class="btn-ghost" id="btn-env-manage" title="管理环境">管理</button>
+          <div class="side-actions">
+            <button type="button" class="btn-ghost" id="btn-env-cycle" title="快速切换环境 (Alt+E)">⇄</button>
+            <button type="button" class="btn-ghost" id="btn-env-manage" title="管理环境">管理</button>
+          </div>
         </div>
-        <select id="env-select" class="input"></select>
+        <select id="env-select" class="input" title="环境快速切换"></select>
       </div>
 
       <div class="side-section">
         <div class="side-head">
           <h2>集合</h2>
-          <button type="button" class="btn-ghost" id="btn-collection-add" title="新建集合">+</button>
+          <div class="side-actions">
+            <button type="button" class="btn-ghost" id="btn-folder-add" title="在集合中新建文件夹">文件夹</button>
+            <button type="button" class="btn-ghost" id="btn-collection-add" title="新建集合">+</button>
+          </div>
         </div>
         <div id="collections-list" class="list"></div>
       </div>
@@ -42,14 +48,21 @@
       </div>
 
       <div class="side-foot">
-        <button type="button" class="btn-secondary" id="btn-export">导出</button>
-        <button type="button" class="btn-secondary" id="btn-import">导入</button>
+        <button type="button" class="btn-secondary" id="btn-export" title="导出备份 JSON">导出</button>
+        <button type="button" class="btn-secondary" id="btn-import" title="导入 JSON">导入</button>
+        <button type="button" class="btn-secondary" id="btn-data" title="数据管理">数据</button>
         <input type="file" id="import-file" accept="application/json,.json" hidden />
       </div>
+      <div class="persist-status" id="persist-status" title="本地存储状态">本地已保存</div>
     </aside>
 
     <main class="main">
       <header class="topbar">
+        <div class="req-title-row">
+          <div class="req-title" id="req-title">未保存请求</div>
+          <div class="dirty-badge hidden" id="dirty-badge" title="有未保存修改">未保存</div>
+          <div class="shortcut-hint" title="快捷键">Ctrl+Enter 发送 · Ctrl+S 保存 · Ctrl+D 复制 · Alt+E 切换环境</div>
+        </div>
         <div class="req-line">
           <select id="method" class="input method">
             <option>GET</option>
@@ -60,9 +73,13 @@
             <option>HEAD</option>
             <option>OPTIONS</option>
           </select>
-          <input id="url" class="input url" type="text" placeholder="https://api.example.com/v1/users  支持 {{baseUrl}}" spellcheck="false" />
-          <button type="button" class="btn-primary" id="btn-send">发送</button>
-          <button type="button" class="btn-secondary" id="btn-save" title="保存到集合">保存</button>
+          <div class="url-wrap">
+            <input id="url" class="input url" type="text" placeholder="https://api.example.com/v1/users  支持 {{baseUrl}}" spellcheck="false" />
+            <div class="url-preview" id="url-preview" aria-hidden="true"></div>
+          </div>
+          <button type="button" class="btn-primary" id="btn-send" title="发送 (Ctrl+Enter)">发送</button>
+          <button type="button" class="btn-secondary" id="btn-save" title="保存到集合 (Ctrl+S)">保存</button>
+          <button type="button" class="btn-secondary" id="btn-duplicate" title="复制当前请求 (Ctrl+D)">复制</button>
         </div>
         <div class="proxy-row">
           <label class="check">
@@ -80,6 +97,8 @@
           <button type="button" class="tab" data-tab="headers">请求头</button>
           <button type="button" class="tab" data-tab="auth">认证</button>
           <button type="button" class="tab" data-tab="body">正文</button>
+          <button type="button" class="tab" data-tab="scripts">脚本</button>
+          <button type="button" class="tab" data-tab="cookies">Cookie</button>
         </nav>
 
         <div class="tab-panels">
@@ -88,6 +107,7 @@
               <button type="button" class="btn-ghost" data-kv-add="params">添加参数</button>
             </div>
             <div class="kv-table" id="params-rows"></div>
+            <div class="empty-hint" id="params-empty">暂无查询参数，点击「添加参数」开始。</div>
           </div>
 
           <div class="panel" id="panel-headers">
@@ -99,6 +119,17 @@
 
           <div class="panel" id="panel-auth">
             <div class="auth-form">
+              <div class="auth-preset-row">
+                <label class="field grow">
+                  <span>认证预设</span>
+                  <select id="auth-preset-select" class="input">
+                    <option value="">（当前请求）</option>
+                  </select>
+                </label>
+                <button type="button" class="btn-ghost" id="btn-auth-preset-apply">应用</button>
+                <button type="button" class="btn-ghost" id="btn-auth-preset-save">存为预设</button>
+                <button type="button" class="btn-ghost danger" id="btn-auth-preset-delete">删预设</button>
+              </div>
               <label class="field">
                 <span>类型</span>
                 <select id="auth-type" class="input">
@@ -149,6 +180,34 @@
             </div>
             <textarea id="body-raw" class="code-area" placeholder='{"name":"demo"}' spellcheck="false"></textarea>
             <div id="body-form" class="kv-table hidden"></div>
+            <div class="var-hint" id="body-var-hint"></div>
+          </div>
+
+          <div class="panel" id="panel-scripts">
+            <p class="muted scripts-intro">轻量脚本（非完整 JS 沙箱）。前置：每行 <code>set 变量=值</code>。测试：<code>status == 200</code>、<code>body contains "ok"</code>、<code>json data.id == 1</code>。以 <code>#</code> 开头为注释。</p>
+            <div class="scripts-grid">
+              <label class="field">
+                <span>前置脚本</span>
+                <textarea id="script-pre" class="code-area" placeholder="# 发送前写入环境变量&#10;set requestId=demo-1" spellcheck="false"></textarea>
+              </label>
+              <label class="field">
+                <span>测试断言</span>
+                <textarea id="script-tests" class="code-area" placeholder="status == 200&#10;body contains &quot;origin&quot;" spellcheck="false"></textarea>
+              </label>
+            </div>
+          </div>
+
+          <div class="panel" id="panel-cookies">
+            <div class="kv-toolbar">
+              <label class="check">
+                <input type="checkbox" id="auto-cookies" checked />
+                <span>自动附加匹配域名的 Cookie</span>
+              </label>
+              <button type="button" class="btn-ghost" id="btn-cookie-add">添加 Cookie</button>
+              <button type="button" class="btn-ghost danger" id="btn-cookie-clear">清空</button>
+            </div>
+            <div class="cookie-table" id="cookie-rows"></div>
+            <div class="empty-hint" id="cookies-empty">暂无 Cookie。经本地代理发送后，若响应含 Set-Cookie 会自动收录。</div>
           </div>
         </div>
       </section>
@@ -158,12 +217,19 @@
           <h2>响应</h2>
           <div class="resp-meta" id="resp-meta">尚未发送</div>
         </div>
-        <nav class="tabs" role="tablist">
-          <button type="button" class="tab active" data-resp-tab="body">正文</button>
-          <button type="button" class="tab" data-resp-tab="headers">响应头</button>
-        </nav>
-        <pre id="resp-body" class="code-view">发送请求后在此查看结果。</pre>
+        <div class="resp-toolbar">
+          <nav class="tabs compact" role="tablist">
+            <button type="button" class="tab active" data-resp-tab="pretty">美化</button>
+            <button type="button" class="tab" data-resp-tab="raw">原始</button>
+            <button type="button" class="tab" data-resp-tab="headers">响应头</button>
+            <button type="button" class="tab" data-resp-tab="tests">测试</button>
+          </nav>
+          <input id="resp-search" class="input resp-search" type="search" placeholder="在响应中搜索…" />
+        </div>
+        <pre id="resp-body" class="code-view">发送请求后在此查看结果。空状态时从左侧打开集合请求，或直接填写 URL 发送。</pre>
         <pre id="resp-headers" class="code-view hidden"></pre>
+        <pre id="resp-tests" class="code-view hidden"></pre>
+        <div class="resp-search-meta" id="resp-search-meta"></div>
       </section>
     </main>
   </div>
@@ -171,7 +237,7 @@
   <dialog id="dlg-env" class="modal">
     <form method="dialog" class="modal-card" id="form-env">
       <h3>环境变量</h3>
-      <p class="muted">在 URL / Header / Body 中用 <code>{{变量名}}</code> 引用。</p>
+      <p class="muted">在 URL / Header / Body 中用 <code>{{变量名}}</code> 引用。未定义变量会高亮为橙色。</p>
       <label class="field">
         <span>当前环境</span>
         <select id="dlg-env-select" class="input"></select>
@@ -202,6 +268,12 @@
         <span>集合</span>
         <select id="save-collection" class="input"></select>
       </label>
+      <label class="field">
+        <span>文件夹（可选）</span>
+        <select id="save-folder" class="input">
+          <option value="">（集合根目录）</option>
+        </select>
+      </label>
       <div class="modal-actions">
         <button type="submit" class="btn-primary" value="ok">保存</button>
         <button type="button" class="btn-secondary" id="btn-save-cancel">取消</button>
@@ -219,6 +291,53 @@
       <div class="modal-actions">
         <button type="submit" class="btn-primary" value="ok">创建</button>
         <button type="button" class="btn-secondary" id="btn-collection-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-folder" class="modal">
+    <form method="dialog" class="modal-card" id="form-folder">
+      <h3>新建文件夹</h3>
+      <label class="field">
+        <span>所属集合</span>
+        <select id="folder-collection" class="input"></select>
+      </label>
+      <label class="field">
+        <span>文件夹名称</span>
+        <input id="folder-name" class="input" type="text" required placeholder="用户接口" />
+      </label>
+      <div class="modal-actions">
+        <button type="submit" class="btn-primary" value="ok">创建</button>
+        <button type="button" class="btn-secondary" id="btn-folder-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-data" class="modal">
+    <form method="dialog" class="modal-card" id="form-data">
+      <h3>数据与备份</h3>
+      <p class="muted">数据保存在本机 <code>localStorage</code>（键 <code>intranet-api-client:v1</code>）。刷新页面不会丢失；清除站点数据会丢失，请先导出。</p>
+      <div class="data-actions">
+        <button type="button" class="btn-secondary" id="btn-data-export">立即导出备份</button>
+        <button type="button" class="btn-secondary" id="btn-data-import-replace">导入并替换</button>
+        <button type="button" class="btn-secondary" id="btn-data-import-merge">导入并合并</button>
+        <button type="button" class="btn-secondary danger-outline" id="btn-data-clear">清空全部本地数据</button>
+      </div>
+      <p class="persist-detail" id="data-detail"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" id="btn-data-close">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-dirty" class="modal">
+    <form method="dialog" class="modal-card" id="form-dirty">
+      <h3>有未保存的修改</h3>
+      <p class="muted">当前请求尚未保存到集合。草稿已写入本地，刷新后仍可恢复；切换请求将保留草稿但离开当前编辑。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn-primary" id="btn-dirty-save">先保存</button>
+        <button type="button" class="btn-secondary" id="btn-dirty-discard">放弃修改</button>
+        <button type="button" class="btn-ghost" id="btn-dirty-cancel">取消</button>
       </div>
     </form>
   </dialog>
