@@ -36,7 +36,59 @@
     return resolved + (resolved.indexOf("?") >= 0 ? "&" : "?") + query.join("&");
   }
 
-  function buildHeaders(req, map) {
+  function hostFromUrl(url) {
+    try {
+      var u = new URL(url);
+      return u.host;
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function cookieHeaderForUrl(url, cookies) {
+    var host = hostFromUrl(url);
+    if (!host) return "";
+    var parts = [];
+    (cookies || []).forEach(function (c) {
+      if (!c || !c.enabled || !c.name) return;
+      var domain = String(c.domain || "").trim().toLowerCase();
+      if (!domain) return;
+      var h = host.toLowerCase();
+      var suffix = "." + domain;
+      if (h === domain || h.slice(-suffix.length) === suffix) {
+        parts.push(c.name + "=" + (c.value == null ? "" : c.value));
+      }
+    });
+    return parts.join("; ");
+  }
+
+  function parseSetCookieLines(headersText) {
+    var found = [];
+    String(headersText || "")
+      .split(/\r?\n/)
+      .forEach(function (line) {
+        var m = line.match(/^set-cookie:\s*(.+)$/i);
+        if (!m) return;
+        var chunk = m[1];
+        var first = chunk.split(";")[0];
+        var eq = first.indexOf("=");
+        if (eq <= 0) return;
+        found.push({
+          name: first.slice(0, eq).trim(),
+          value: first.slice(eq + 1).trim()
+        });
+      });
+    return found;
+  }
+
+  function hasHeader(headers, name) {
+    var lower = name.toLowerCase();
+    return Object.keys(headers).some(function (k) {
+      return k.toLowerCase() === lower;
+    });
+  }
+
+  function buildHeaders(req, map, options) {
     var headers = kvToObject(req.headers, map);
     var auth = req.auth || { type: "none" };
     if (auth.type === "bearer") {
@@ -63,14 +115,12 @@
     } else if (body.type === "form" && !hasHeader(headers, "Content-Type")) {
       headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
     }
-    return headers;
-  }
 
-  function hasHeader(headers, name) {
-    var lower = name.toLowerCase();
-    return Object.keys(headers).some(function (k) {
-      return k.toLowerCase() === lower;
-    });
+    if (options && options.autoApplyCookies && !hasHeader(headers, "Cookie")) {
+      var cookie = cookieHeaderForUrl(options.url || "", options.cookies || []);
+      if (cookie) headers.Cookie = cookie;
+    }
+    return headers;
   }
 
   function buildBody(req, map) {
@@ -123,12 +173,121 @@
       .join("\n");
   }
 
+  function runPreRequest(script, ctx) {
+    var notes = [];
+    if (!script || !String(script).trim()) return notes;
+    var lines = String(script).split(/\r?\n/);
+    lines.forEach(function (line) {
+      var trimmed = line.trim();
+      if (!trimmed || trimmed.charAt(0) === "#") return;
+      var m = trimmed.match(/^set\s+([a-zA-Z0-9_.-]+)\s*=\s*(.*)$/i);
+      if (m) {
+        var key = m[1];
+        var value = m[2];
+        ctx.map[key] = value;
+        var env = ctx.env;
+        env.variables = env.variables || [];
+        var existing = env.variables.find(function (v) {
+          return v.key === key;
+        });
+        if (existing) {
+          existing.value = value;
+          existing.enabled = true;
+        } else {
+          env.variables.push({ key: key, value: value, enabled: true });
+        }
+        notes.push("set " + key);
+        return;
+      }
+      notes.push("忽略: " + trimmed);
+    });
+    return notes;
+  }
+
+  function runTests(script, result) {
+    var tests = [];
+    if (!script || !String(script).trim()) return tests;
+    String(script)
+      .split(/\r?\n/)
+      .forEach(function (line) {
+        var trimmed = line.trim();
+        if (!trimmed || trimmed.charAt(0) === "#") return;
+        var statusMatch = trimmed.match(/^status\s*(==|!=|>=|<=|>|<)\s*(\d+)$/i);
+        if (statusMatch) {
+          var op = statusMatch[1];
+          var expect = Number(statusMatch[2]);
+          var actual = Number(result.status || 0);
+          var pass = false;
+          if (op === "==") pass = actual === expect;
+          else if (op === "!=") pass = actual !== expect;
+          else if (op === ">=") pass = actual >= expect;
+          else if (op === "<=") pass = actual <= expect;
+          else if (op === ">") pass = actual > expect;
+          else if (op === "<") pass = actual < expect;
+          tests.push({ name: trimmed, pass: pass, detail: "实际 " + actual });
+          return;
+        }
+        var containsMatch = trimmed.match(/^body\s+contains\s+(.+)$/i);
+        if (containsMatch) {
+          var needle = containsMatch[1].replace(/^["']|["']$/g, "");
+          var ok = String(result.rawBody || "").indexOf(needle) >= 0;
+          tests.push({ name: trimmed, pass: ok, detail: ok ? "命中" : "未命中" });
+          return;
+        }
+        var jsonMatch = trimmed.match(/^json\s+([a-zA-Z0-9_\[\]\.]+)\s*(==|!=)\s*(.+)$/i);
+        if (jsonMatch) {
+          var path = jsonMatch[1];
+          var jop = jsonMatch[2];
+          var expectedRaw = jsonMatch[3].trim();
+          var expected;
+          try {
+            expected = JSON.parse(expectedRaw);
+          } catch (err) {
+            expected = expectedRaw.replace(/^["']|["']$/g, "");
+          }
+          var parsed;
+          try {
+            parsed = JSON.parse(result.rawBody || "");
+          } catch (err) {
+            tests.push({ name: trimmed, pass: false, detail: "响应不是 JSON" });
+            return;
+          }
+          var cur = parsed;
+          path.split(".").forEach(function (part) {
+            if (cur == null) return;
+            var idx = part.match(/^([^\[]+)(?:\[(\d+)\])?$/);
+            if (!idx) return;
+            cur = cur[idx[1]];
+            if (idx[2] != null && cur != null) cur = cur[Number(idx[2])];
+          });
+          var jpass = jop === "==" ? cur === expected : cur !== expected;
+          tests.push({
+            name: trimmed,
+            pass: jpass,
+            detail: "实际 " + JSON.stringify(cur)
+          });
+          return;
+        }
+        tests.push({ name: trimmed, pass: false, detail: "无法识别的断言" });
+      });
+    return tests;
+  }
+
   function send(req, options) {
     var env = IACEnv.getActiveEnv(options.state);
     var map = IACEnv.buildMap(env);
+    var preNotes = runPreRequest((req.scripts && req.scripts.preRequest) || "", {
+      map: map,
+      env: env
+    });
+
     var method = (req.method || "GET").toUpperCase();
     var url = buildUrl(req.url, req.params, map);
-    var headers = buildHeaders(req, map);
+    var headers = buildHeaders(req, map, {
+      url: url,
+      cookies: options.state.cookies || [],
+      autoApplyCookies: !!(options.state.settings && options.state.settings.autoApplyCookies)
+    });
     var body = buildBody(req, map);
     var missing = IACEnv.unresolved(url);
     Object.keys(headers).forEach(function (k) {
@@ -172,7 +331,7 @@
             if (!res.ok && payload && payload.error) {
               throw new Error(payload.error);
             }
-            return {
+            var result = {
               ok: !!payload.ok,
               status: payload.status,
               statusText: payload.statusText || "",
@@ -181,12 +340,23 @@
               bodyText: prettyBody(payload.body || "", payload.contentType || ""),
               rawBody: payload.body || "",
               finalUrl: url,
-              warnings: missing
+              warnings: missing,
+              preNotes: preNotes
             };
+            result.tests = runTests((req.scripts && req.scripts.tests) || "", result);
+            result.capturedCookies = parseSetCookieLines(result.headersText).map(function (c) {
+              return {
+                domain: hostFromUrl(url),
+                name: c.name,
+                value: c.value,
+                enabled: true
+              };
+            });
+            return result;
           });
         }
         return res.text().then(function (text) {
-          return {
+          var result = {
             ok: res.ok,
             status: res.status,
             statusText: res.statusText,
@@ -195,8 +365,12 @@
             bodyText: prettyBody(text, res.headers.get("content-type")),
             rawBody: text,
             finalUrl: url,
-            warnings: missing
+            warnings: missing,
+            preNotes: preNotes
           };
+          result.tests = runTests((req.scripts && req.scripts.tests) || "", result);
+          result.capturedCookies = [];
+          return result;
         });
       })
       .catch(function (err) {
@@ -206,7 +380,7 @@
           msg +=
             "\n\n提示：目标接口可能禁止浏览器跨域。可勾选「经本地代理」并启动 proxy/server.js 或 proxy/server.py。";
         }
-        return {
+        var result = {
           ok: false,
           status: 0,
           statusText: "ERROR",
@@ -216,14 +390,21 @@
           rawBody: msg,
           finalUrl: url,
           warnings: missing,
-          error: true
+          preNotes: preNotes,
+          error: true,
+          capturedCookies: []
         };
+        result.tests = runTests((req.scripts && req.scripts.tests) || "", result);
+        return result;
       });
   }
 
   global.IACRequest = {
     send: send,
     prettyBody: prettyBody,
-    buildUrl: buildUrl
+    buildUrl: buildUrl,
+    cookieHeaderForUrl: cookieHeaderForUrl,
+    parseSetCookieLines: parseSetCookieLines,
+    hostFromUrl: hostFromUrl
   };
 })(window);
